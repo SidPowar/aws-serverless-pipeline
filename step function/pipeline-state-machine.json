@@ -1,0 +1,80 @@
+{
+  "Comment": "CSV pipeline: Glue transform then notify",
+  "StartAt": "RunGlueJob",
+  "States": {
+    "RunGlueJob": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "pipeline-transform-job",
+        "Arguments": {
+          "--input_path.$": "States.Format('s3://{}/{}', $.bucket, $.s3_key)",
+          "--output_path.$": "States.Format('s3://{}/processed/{}/', $.bucket, $.job_id)"
+        }
+      },
+      "ResultPath": "$.glue_result",
+      "Next": "NotifySuccess",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ]
+    },
+    "NotifySuccess": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "pipeline-notify-lambda",
+        "Payload": {
+          "status": "SUCCESS",
+          "job_id.$": "$.job_id",
+          "user_email.$": "$.user_email",
+          "file_name.$": "$.file_name",
+          "output_key.$": "States.Format('processed/{}/', $.job_id)"
+        }
+      },
+      "ResultPath": "$.notify_result",
+      "Next": "PublishSNSSuccess"
+    },
+    "NotifyFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "pipeline-notify-lambda",
+        "Payload": {
+          "status": "FAILURE",
+          "job_id.$": "$.job_id",
+          "user_email.$": "$.user_email",
+          "file_name.$": "$.file_name",
+          "error.$": "$.error.Cause"
+        }
+      },
+      "ResultPath": "$.notify_result",
+      "Next": "PublishSNSFailure"
+    },
+    "PublishSNSSuccess": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "arn:aws:sns:us-east-1:730077843889:pipeline-notifications",
+        "Message.$": "States.Format('Job {} SUCCEEDED: {}', $.job_id, $.file_name)",
+        "Subject": "Pipeline Succeeded"
+      },
+      "End": true
+    },
+    "PublishSNSFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "arn:aws:sns:us-east-1:730077843889:pipeline-notifications",
+        "Message.$": "States.Format('Job {} FAILED: {}', $.job_id, $.file_name)",
+        "Subject": "Pipeline Failed"
+      },
+      "End": true
+    }
+  }
+}
